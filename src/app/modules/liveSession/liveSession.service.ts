@@ -84,24 +84,34 @@ const updateLiveSessionData = async (
     }
     return result;
 };
-const getAllLiveSessions = async (query: Record<string, unknown>) => {
-    const page = parseInt(query.page as string) || 1;
-    const limit = parseInt(query.limit as string) || 10;
+/**
+ * Ended lives that have a recording, newest first. Admins may list private ones too
+ * (`?isPublic=false`); everyone else only ever sees public recordings.
+ * `?station=<id>` / `?creator=<id>` narrow it to one profile.
+ */
+const getAllLiveSessions = async (
+    query: Record<string, unknown>,
+    viewer?: { role?: string }
+) => {
+    const page = Math.max(parseInt(query.page as string) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(query.limit as string) || 10, 1), 50);
     const skip = (page - 1) * limit;
 
     const matchStage: any = {
         status: ENUM_LIVE_SESSION.ENDED,
         recording_presigned_url: { $exists: true, $nin: [null, ''] },
     };
-    if (query.isPublic == 'true') {
-        query.isPublic = true;
+    const isAdmin =
+        viewer?.role === USER_ROLE.superAdmin || viewer?.role === USER_ROLE.admin;
+    if (!isAdmin) {
+        matchStage.isPublic = true;
+    } else if (query.isPublic === 'true' || query.isPublic === 'false') {
+        matchStage.isPublic = query.isPublic === 'true';
     }
-    if (query.isPublic == 'false') {
-        query.isPublic = false;
-    }
-    if (query.isPublic) {
-        matchStage.isPublic = query.isPublic;
-    }
+    const isId = (v: unknown): v is string =>
+        typeof v === 'string' && mongoose.Types.ObjectId.isValid(v);
+    if (isId(query.station)) matchStage.station = new mongoose.Types.ObjectId(query.station);
+    if (isId(query.creator)) matchStage.creator = new mongoose.Types.ObjectId(query.creator);
 
     const aggResult = await LiveSession.aggregate([
         {

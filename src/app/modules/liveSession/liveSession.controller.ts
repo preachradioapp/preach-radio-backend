@@ -29,7 +29,7 @@ const updateLiveSessionData = catchAsync(async (req, res) => {
 });
 
 const getAllLiveSessions = catchAsync(async (req, res) => {
-    const result = await LiveSessionServices.getAllLiveSessions(req.query);
+    const result = await LiveSessionServices.getAllLiveSessions(req.query, { role: req.user?.role });
 
     sendResponse(res, {
         statusCode: httpStatus.OK,

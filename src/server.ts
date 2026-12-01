@@ -9,6 +9,7 @@ import seedSuperAdmin from './app/DB';
 import seedStation from './app/DB/station';
 import { startMediaSweeper } from './app/modules/media/media.service';
 import { startNotificationWorker, stopNotificationWorker } from './app/modules/notification/notification.worker';
+import { startLiveWorker, stopLiveWorker } from './app/modules/liveSession/live.lifecycle';
 import { errorLogger, logger } from './app/shared/logger';
 
 // import { initializeSocket } from './app/socket/socketManager';
@@ -37,6 +38,8 @@ async function main() {
             startMediaSweeper();
             // Push delivery + announcements (MongoDB-backed queue, retries).
             startNotificationWorker();
+            // Live: end broadcasts whose host is gone past the grace period; reconcile with 100ms.
+            startLiveWorker();
         });
 
         // Global unhandled rejection handler
@@ -53,6 +56,7 @@ async function main() {
         process.on('SIGTERM', () => {
             logger.info('SIGTERM signal received');
             stopNotificationWorker();
+            stopLiveWorker();
             if (myServer) {
                 myServer.close(() => logger.info('Server closed gracefully'));
             }

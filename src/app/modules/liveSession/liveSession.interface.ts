@@ -15,4 +15,16 @@ export interface ILiveSession {
     recording_presigned_url: string;
     duration: number;
     isPublic: boolean;
+    hostPeers?: number;
+    hostLeftAt?: Date | null;
+    endedAt?: Date | null;
+    endReason?: LiveEndReason | null;
+    recordingStatus?: RecordingStatus;
+    endLockUntil?: Date | null;
 }
+
+/** host_ended: End broadcast · host_timeout: host away past the grace period · room_closed: 100ms closed it · reconciled: 100ms says nothing is live */
+export const LIVE_END_REASONS = ['host_ended', 'host_timeout', 'room_closed', 'reconciled'] as const;
+export type LiveEndReason = (typeof LIVE_END_REASONS)[number];
+export const RECORDING_STATUS = ['none', 'recording', 'ready', 'failed'] as const;
+export type RecordingStatus = (typeof RECORDING_STATUS)[number];

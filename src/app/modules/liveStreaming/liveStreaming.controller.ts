@@ -2,6 +2,7 @@ import httpStatus from 'http-status';
 import catchAsync from '../../utilities/catchasync';
 import sendResponse from '../../utilities/sendResponse';
 import liveStreamingServices from './liveStreaming.service';
+import { endStudioBroadcast, getStudioStatus as getStudio, updateStudioDetails as updateDetails } from '../liveSession/live.lifecycle';
 
 const createStreamingRoom = catchAsync(async (req, res) => {
     const result = await liveStreamingServices.createStreamingRoom(req.user);
@@ -36,17 +37,21 @@ const inviteUser = catchAsync(async (req, res) => {
         data: result,
     });
 });
-const endLiveAndStoreRecordings = catchAsync(async (req, res) => {
-    const result = await liveStreamingServices.endLiveAndStoreRecordings(
-        req.params.id
-    );
-    sendResponse(res, {
-        statusCode: httpStatus.OK,
-        success: true,
-        message: 'Room end successfully',
-        data: result,
-    });
+const getStudioStatus = catchAsync(async (req, res) => {
+    const result = await getStudio(req.user);
+    sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Studio status retrieved', data: result });
 });
+
+const updateStudioDetails = catchAsync(async (req, res) => {
+    const result = await updateDetails(req.user, req.body);
+    sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Broadcast details saved', data: result });
+});
+
+const endBroadcast = catchAsync(async (req, res) => {
+    const result = await endStudioBroadcast(req.user);
+    sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Broadcast ended', data: result });
+});
+
 const getMyLiveRoom = catchAsync(async (req, res) => {
     const result = await liveStreamingServices.getMyLiveRoom(req.user);
     sendResponse(res, {
@@ -61,7 +66,9 @@ const LiveStreamingController = {
     createStreamingRoom,
     getJoinToken,
     inviteUser,
-    endLiveAndStoreRecordings,
+    getStudioStatus,
+    updateStudioDetails,
+    endBroadcast,
     getMyLiveRoom,
 };
 export default LiveStreamingController;

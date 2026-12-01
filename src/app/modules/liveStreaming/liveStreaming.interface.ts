@@ -11,6 +11,9 @@ export interface IStreamRoom {
     startTime?: Date;
     endTime?: Date;
     roomCodes: IRoomCode[];
+    nextTitle?: string;
+    nextDescription?: string;
+    nextCover?: string;
     recordings: IRecording[];
 }
 export interface IRecording {

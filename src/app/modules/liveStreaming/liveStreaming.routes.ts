@@ -29,9 +29,20 @@ router.post(
     validateRequest(liveStreamingValidations.inviteUserValidationSchema),
     liveStreamingController.inviteUser
 );
-router.post(
-    '/end-live/:id',
-    liveStreamingController.endLiveAndStoreRecordings
+const studioOwner = auth(USER_ROLE.creator, USER_ROLE.admin, USER_ROLE.superAdmin);
+
+// Studio: live state verified with 100ms (rejoin window, viewers, recording).
+router.get('/status', studioOwner, liveStreamingController.getStudioStatus);
+// Title / description / cover of the next (or current) broadcast.
+router.patch(
+    '/details',
+    studioOwner,
+    validateRequest(liveStreamingValidations.studioDetailsSchema),
+    liveStreamingController.updateStudioDetails
 );
+// End the broadcast for everyone.
+router.post('/end', studioOwner, liveStreamingController.endBroadcast);
+// Older clients: same as /end (was an unauthenticated stub).
+router.post('/end-live/:id', studioOwner, liveStreamingController.endBroadcast);
 
 export const liveStreamingRoutes = router;

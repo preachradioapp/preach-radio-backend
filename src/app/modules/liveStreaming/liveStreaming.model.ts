@@ -70,6 +70,10 @@ const StreamRoomSchema = new Schema<IStreamRoom>(
             default: null,
         },
         roomCodes: [RoomCodeSchema],
+        // Details for the next broadcast, copied onto the session when it starts (edited before going live).
+        nextTitle: { type: String, default: '', trim: true, maxlength: 120 },
+        nextDescription: { type: String, default: '', trim: true, maxlength: 500 },
+        nextCover: { type: String, default: '' },
         recordings: [RecordingSchema],
     },
     { timestamps: true }

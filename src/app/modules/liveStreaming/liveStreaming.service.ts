@@ -7,6 +7,7 @@ import config from '../../config';
 import { HMS_ENDPOINT } from '../../constant';
 import AppError from '../../error/appError';
 import { getMgmToken } from '../../utilities/getMgmToken';
+import { getRoomCodes } from '../../utilities/hmsApi';
 import { ENUM_LIVE_SESSION } from '../liveSession/liveSession.enum';
 import LiveSession from '../liveSession/liveSession.model';
 import { emitAppEvent } from '../../events/appEvents';
@@ -120,28 +121,6 @@ const inviteUser = async (
     return token;
 };
 
-const endLiveAndStoreRecordings = async (roomId: string) => {
-    // Find the room first
-    const room = await StreamRoom.findOne({ room_id: roomId });
-    if (!room) throw new AppError(httpStatus.NOT_FOUND, 'Room not found');
-
-    const sessionRes = await fetch(
-        `${HMS_ENDPOINT}/recordings?room_id=${roomId}`,
-        {
-            method: 'GET',
-            headers: {
-                Authorization: `Bearer ${await getMgmToken()}`,
-            },
-        }
-    );
-    const sessionData = await sessionRes.json();
-    console.log('sessionRes', sessionData);
-
-    // return room;
-
-    return null;
-};
-
 const getMyLiveRoom = async (userData: JwtPayload) => {
     let room: any;
     if (userData.role === USER_ROLE.creator) {
@@ -156,35 +135,31 @@ const getMyLiveRoom = async (userData: JwtPayload) => {
     }
     if (!room) return null;
 
-    // Check if room is still active on 100ms
-    const codeCheckRes = await fetch(
-        `${HMS_ENDPOINT}/room-codes/room/${room.room_id}`,
-        {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${getMgmToken()}` },
-        }
-    );
-
-    const codeData = await codeCheckRes.json();
-
-    //  Room is active, return codes
-    if (codeData.data && codeData.data.length > 0) {
-        const activeCodes = codeData.data.filter(
-            (c: any) => c.enabled === true
-        );
-        const isActive = await LiveSession.findOne({
-            streamRoom: room._id,
-            status: ENUM_LIVE_SESSION.ACTIVE,
-        });
-
+    // Are the room's codes still valid on 100ms?
+    //  - can't ask (network / 5xx / auth): keep using this room and its stored codes. Never
+    //    replace a room because of a transient error — a live broadcast would be cut off.
+    //  - codes exist: use them.
+    //  - none (room gone / disabled): fall through and create a fresh room.
+    const codes = await getRoomCodes(room.room_id);
+    const isActive = await LiveSession.exists({
+        streamRoom: room._id,
+        status: ENUM_LIVE_SESSION.ACTIVE,
+    });
+    if (codes === null) {
+        return { ...room.toObject(), isActive: !!isActive };
+    }
+    const activeCodes = codes.filter((c: any) => c.enabled === true);
+    if (activeCodes.length > 0) {
         return {
             ...room.toObject(),
             roomCodes: activeCodes,
             isActive: !!isActive,
         };
     }
-
-
+    if (isActive) {
+        // Don't swap the room under a running broadcast.
+        return { ...room.toObject(), isActive: true };
+    }
 
     const name = generateRoomName();
     const newRoomRes = await fetch(`${HMS_ENDPOINT}/rooms`, {
@@ -198,7 +173,10 @@ const getMyLiveRoom = async (userData: JwtPayload) => {
             template_id: config.hms.template_id,
         }),
     });
-    const newRoomData = await newRoomRes.json();
+    const newRoomData = await newRoomRes.json().catch(() => null);
+    if (!newRoomRes.ok || !newRoomData?.id) {
+        throw new AppError(httpStatus.BAD_GATEWAY, 'Couldn’t prepare the live room. Please try again.');
+    }
 
     // Generate codes for new room
     const freshRoomCodes = await createRoomCodesForAllRoles(newRoomData.id);
@@ -211,24 +189,17 @@ const getMyLiveRoom = async (userData: JwtPayload) => {
         status: ENUM_LIVE_STREAM_STATUS.ended,
     });
 
-    const isActive = await LiveSession.findOne({
-        streamRoom: room._id,
-        status: ENUM_LIVE_SESSION.ACTIVE,
-    });
-
-
     return {
         ...room.toObject(),
         room_id: newRoomData.id,
         roomCodes: freshRoomCodes,
-        isActive: !!isActive,
+        isActive: false,
     };
 };
 const LiveStreamingServices = {
     createStreamingRoom,
     getJoinToken,
     inviteUser,
-    endLiveAndStoreRecordings,
     getMyLiveRoom,
 };
 export default LiveStreamingServices;

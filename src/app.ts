@@ -17,12 +17,11 @@ import globalErrorHandler from './app/middlewares/globalErrorHandler';
 import auth from './app/middlewares/auth';
 import { USER_ROLE } from './app/modules/user/user.constant';
 import notFound from './app/middlewares/notFound';
-import { ILiveSession } from './app/modules/liveSession/liveSession.interface';
-import LiveSessionServices from './app/modules/liveSession/liveSession.service';
+import { handleHmsEvent } from './app/modules/liveSession/live.lifecycle';
 import router from './app/routes';
 import redis from './app/utilities/redisClient';
 import config from './app/config';
-import { logger } from './app/shared/logger';
+import { errorLogger, logger } from './app/shared/logger';
 // Domain events → notifications (register listeners once).
 import './app/modules/notification/notification.listeners';
 const app: Application = express();
@@ -69,69 +68,27 @@ app.get('/', async (req, res) => {
     res.send({ message: 'Welcome to podcast v2' });
 });
 
-app.post('/webhooks/100ms', async (req, res) => {
-    // Verify the shared secret configured in both the 100ms dashboard and
-    // HMS_WEBHOOK_SECRET so this endpoint can't be driven by forged events.
-    // Gated on the env var being set so this doesn't break delivery until
-    // the secret has actually been configured on both ends.
-    if (config.hms.webhook_secret) {
-        const providedSecret =
-            req.headers['x-webhook-secret'] || req.query.secret;
-        if (providedSecret !== config.hms.webhook_secret) {
+app.post('/webhooks/100ms', (req, res) => {
+    // Shared secret set both in the 100ms dashboard (webhook header) and HMS_WEBHOOK_SECRET.
+    // Required in production: forged events could start / end / record lives.
+    const secret = config.hms.webhook_secret;
+    if (!secret) {
+        if (config.NODE_ENV === 'production') {
+            logger.error('Rejected 100ms webhook: HMS_WEBHOOK_SECRET is not set');
+            return res.sendStatus(503);
+        }
+    } else {
+        const provided = req.headers['x-webhook-secret'] || req.query.secret;
+        if (provided !== secret) {
             logger.warn('Rejected 100ms webhook: invalid/missing secret');
             return res.sendStatus(401);
         }
     }
-
-    const event = req.body;
-
-    console.log(
-        '=========================================>',
-        event.type + ' ==========>',
-        event.data
-    );
-    // const data = event.data;
-    // await LiveSessionServices.endSession(data.session_id);
-
-    if (event.type === 'session.open.success') {
-        const data = event.data;
-        const payload: Partial<ILiveSession> = {
-            room_id: data.room_id,
-            session_id: data.session_id,
-            session_started_at: data.session_started_at,
-        };
-        await LiveSessionServices.createLiveSession(payload);
-    }
-    if (event.type === 'beam.recording.success') {
-        const data = event.data;
-        const path = data.recording_path.replace(
-            's3://podcast-appp-bucket',
-            ''
-        );
-        const cloudFontUrl = `${process.env.CLOUDFRONT_URL}${path}`;
-
-        await LiveSessionServices.saveRecording(
-            data.session_id,
-            cloudFontUrl,
-            data.duration
-        );
-    }
-    if (event.type === 'session.close.success') {
-        const data = event.data;
-        await LiveSessionServices.endSession(data.session_id);
-    }
-
-    if (event.type === 'recording.success') {
-        const assets = event.data.recording_assets;
-
-        // Save recordings in DB
-        // Example: store asset.url for frontend to access
-        console.log('Recording ready:', assets);
-    }
-
-    console.log('End ========================================>');
-
+    // Acknowledge at once (100ms retries slow endpoints); handling is idempotent.
     res.sendStatus(200);
+    handleHmsEvent(req.body).catch((err) =>
+        errorLogger.error('100ms webhook handling failed', { type: req.body?.type, err })
+    );
 });
 
 app.get('/redis-health', async (req, res) => {

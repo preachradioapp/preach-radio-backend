@@ -35,7 +35,7 @@ const getAllCreators = catchAsync(async (req, res) => {
 });
 
 const getSingleCreator = catchAsync(async (req, res) => {
-    const result = await CreatorService.getSingleCreator(req.params.id);
+    const result = await CreatorService.getSingleCreator(req.params.id, { profileId: String(req.user?.profileId), role: req.user?.role });
     sendResponse(res, {
         statusCode: httpStatus.OK,
         success: true,

@@ -398,6 +398,22 @@ const getAllPodcasts = async (
         category: { $in: categoryIds },
         subCategory: { $in: subCategoryIds },
     };
+    // `?category=<id>` ("More like this"); `?exclude=<id>` leaves out the podcast being viewed.
+    // Only valid ids are used: the value never reaches the query as an operator.
+    const isId = (v: unknown): v is string =>
+        typeof v === 'string' && mongoose.Types.ObjectId.isValid(v);
+    if (isId(query.category)) {
+        const wanted = new mongoose.Types.ObjectId(query.category);
+        match.category = categoryIds.some((id: any) => id.equals(wanted))
+            ? wanted
+            : { $in: [] };
+    }
+    // A creator's / the station's profile page.
+    if (isId(query.creator)) match.creator = new mongoose.Types.ObjectId(query.creator);
+    if (isId(query.station)) match.station = new mongoose.Types.ObjectId(query.station);
+    if (isId(query.exclude)) {
+        match._id = { $ne: new mongoose.Types.ObjectId(query.exclude) };
+    }
     const typeFilter = typeFilterFromQuery(query);
     if (typeFilter) match.$and = [typeFilter];
     if (options.includeHidden && PODCAST_STATUS.includes(query.status)) {

@@ -150,6 +150,8 @@ const getMyLiveRoom = async (userData: JwtPayload) => {
     }
     const activeCodes = codes.filter((c: any) => c.enabled === true);
     if (activeCodes.length > 0) {
+        // Keep the stored copy current (the studio status reads it).
+        await StreamRoom.updateOne({ _id: room._id }, { $set: { roomCodes: activeCodes } });
         return {
             ...room.toObject(),
             roomCodes: activeCodes,

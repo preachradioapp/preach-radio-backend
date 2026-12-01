@@ -9,16 +9,22 @@ import Creator from './creator.model';
 import podcastService from '../podcast/podcast.service';
 import playlistService from '../playlist/playlist.service';
 import { emitAppEvent } from '../../events/appEvents';
+import { pickProfileUpdate } from '../../helper/pickProfileUpdate';
+import { Types } from 'mongoose';
+import Podcast from '../podcast/podcast.model';
+import { USER_ROLE } from '../user/user.constant';
 import deviceService from '../device/device.service';
 import notificationService from '../notification/notification.services';
 
-const updateCreatorProfile = async (id: string, payload: Partial<ICreator>) => {
+const updateCreatorProfile = async (id: string, body: Partial<ICreator>) => {
     const creator = await Creator.findById(id);
     if (!creator) {
         throw new AppError(httpStatus.NOT_FOUND, 'Creator profile not found');
     }
+    // Never `isApproved`, `email`, `user`… (a creator could otherwise approve themselves).
+    const payload = pickProfileUpdate(body as Record<string, unknown>, ['donationLink']);
 
-    const result = await Creator.findByIdAndUpdate(id, payload, {
+    const result = await Creator.findByIdAndUpdate(id, { $set: payload }, {
         new: true,
         runValidators: true,
     });
@@ -26,13 +32,49 @@ const updateCreatorProfile = async (id: string, payload: Partial<ICreator>) => {
     return result;
 };
 
-const getSingleCreator = async (id: string) => {
-    const creator = await Creator.findById(id);
-    if (!creator) {
+/** What anyone signed in may see of a creator (no email, phone, birthday or exact location). */
+const PUBLIC_CREATOR_FIELDS = '_id name profile_image profile_cover address donationLink isApproved createdAt';
+
+/**
+ * A creator's profile + content stats. Admins and the creator themselves get the full document;
+ * everyone else gets the public fields, and only for approved creators (404 otherwise).
+ */
+const getSingleCreator = async (id: string, viewer?: { profileId?: string; role?: string }) => {
+    if (!Types.ObjectId.isValid(id)) {
+        throw new AppError(httpStatus.NOT_FOUND, 'Creator not found');
+    }
+    const privileged =
+        viewer?.role === USER_ROLE.superAdmin ||
+        viewer?.role === USER_ROLE.admin ||
+        String(viewer?.profileId) === String(id);
+
+    const creator = await Creator.findById(id)
+        .select(privileged ? '' : PUBLIC_CREATOR_FIELDS)
+        .lean();
+    if (!creator || (!privileged && !creator.isApproved)) {
         throw new AppError(httpStatus.NOT_FOUND, 'Creator not found');
     }
 
-    return creator;
+    // Hidden podcasts are excluded by the model's aggregate hook.
+    const [stats] = await Podcast.aggregate([
+        { $match: { creator: new Types.ObjectId(id) } },
+        {
+            $group: {
+                _id: null,
+                totalViews: { $sum: { $ifNull: ['$totalView', 0] } },
+                clips: { $sum: { $cond: [{ $eq: ['$type', 'clip'] }, 1, 0] } },
+                total: { $sum: 1 },
+            },
+        },
+    ]);
+    return {
+        ...creator,
+        stats: {
+            totalViews: stats?.totalViews ?? 0,
+            clips: stats?.clips ?? 0,
+            episodes: (stats?.total ?? 0) - (stats?.clips ?? 0),
+        },
+    };
 };
 
 const getAllCreators = async (query: Record<string, unknown>) => {

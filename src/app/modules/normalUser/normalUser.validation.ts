@@ -33,13 +33,16 @@ const updateNormalUserValidationSchema = z.object({
                 invalid_type_error: 'Name must be a string',
             })
             .optional(),
-        email: z.string().email('Invalid email format').optional(),
-        phone: z.string().optional(),
+        phone: z.string().max(30).optional(),
         location: locationSchema.optional(),
-        address: z.string().optional(),
+        address: z.string().max(200).optional(),
         dateOfBirth: z
             .string({ required_error: 'Date of birth is required' })
             .optional(),
+        gender: z.enum(['Male', 'Female', 'Other']).optional(),
+        // Already-uploaded image URLs (presigned upload); a multipart file also works.
+        profile_image: z.string().url().max(500).optional(),
+        profile_cover: z.string().url().max(500).optional(),
     }),
 });
 

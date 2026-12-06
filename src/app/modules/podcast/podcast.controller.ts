@@ -52,6 +52,16 @@ const getAllPodcasts = catchAsync(async (req, res) => {
     });
 });
 
+const getUpNext = catchAsync(async (req, res) => {
+    const result = await podcastService.getUpNext(req.params.id, req.query);
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: 'Up next retrieved successfully',
+        data: result,
+    });
+});
+
 const getMyPodcasts = catchAsync(async (req, res) => {
     // Must be the whole JWT payload: the service branches on `role`. Passing only
     // the profile id meant creators always received the station's podcasts.
@@ -211,6 +221,7 @@ const podcastController = {
     createPodcast,
     updatePodcast,
     getAllPodcasts,
+    getUpNext,
     getSinglePodcast,
     deletePodcast,
     getHomeData,

@@ -32,6 +32,8 @@ router.patch(
 
 // Optional auth: lets admins request hidden podcasts (`includeHidden=true`).
 router.get('/all', simpleAuth, podcastController.getAllPodcasts);
+// What plays next: the series' next episodes, else random from the same category.
+router.get('/up-next/:id', simpleAuth, podcastController.getUpNext);
 
 // Admin moderation: hide / publish a podcast without deleting it.
 // Admin: (re)convert a podcast's media to HLS — retry after a failure, or re-run.

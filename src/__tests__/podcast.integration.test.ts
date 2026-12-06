@@ -333,6 +333,56 @@ describe('hidden podcasts', () => {
 });
 
 // ---------------------------------------------------------------------------
+describe('random play / up next', () => {
+    const episode = (title: string, extra: Record<string, unknown> = {}) =>
+        makePodcast({ title, type: 'episode', duration: 30, durationSeconds: 1800, ...extra });
+
+    it('sort=random returns a random pick; from+pool limits it to the newest N', async () => {
+        for (let i = 0; i < 6; i += 1) await episode(`E${i}`, { createdAt: new Date(2026, 0, i + 1) });
+        const all = await podcastService.getAllPodcasts({ type: 'episode', sort: 'random', limit: 10 });
+        assert.equal(all.result.length, 6);
+        const fresh = await podcastService.getAllPodcasts({ type: 'episode', sort: 'random', from: 'newest', pool: 2, limit: 10 });
+        assert.deepEqual(fresh.result.map((r: any) => r.title).sort(), ['E4', 'E5']);
+    });
+
+    it('up next: random from the same category, never the current or excluded ones', async () => {
+        const otherCategory = (await raw('categories').insertOne({ name: 'Worship' })).insertedId;
+        const otherSub = (await raw('subcategories').insertOne({ name: 'Live', category: otherCategory })).insertedId;
+        const current = await episode('Now');
+        const played = await episode('Played');
+        await episode('Next A');
+        await episode('Next B');
+        await episode('Other genre', { category: otherCategory, subCategory: otherSub });
+        const res = await podcastService.getUpNext(String(current._id), { exclude: String(played._id) });
+        assert.equal(res.mode, 'random');
+        assert.deepEqual(res.result.map((r: any) => r.title).sort(), ['Next A', 'Next B']);
+    });
+
+    it('up next: falls back to any category when the genre is exhausted', async () => {
+        const otherCategory = (await raw('categories').insertOne({ name: 'Worship' })).insertedId;
+        const otherSub = (await raw('subcategories').insertOne({ name: 'Live', category: otherCategory })).insertedId;
+        const current = await episode('Only one');
+        await episode('Elsewhere', { category: otherCategory, subCategory: otherSub });
+        const res = await podcastService.getUpNext(String(current._id), {});
+        assert.deepEqual(res.result.map((r: any) => r.title), ['Elsewhere']);
+    });
+
+    it('up next: a series plays its next episodes in order', async () => {
+        const e1 = await episode('Part 1');
+        const e2 = await episode('Part 2');
+        const e3 = await episode('Part 3');
+        await episode('Unrelated');
+        await raw('albums').insertOne({ name: 'Series', podcasts: [e1._id, e2._id, e3._id], updatedAt: new Date() });
+        const res = await podcastService.getUpNext(String(e1._id), {});
+        assert.equal(res.mode, 'series');
+        assert.deepEqual(res.result.map((r: any) => r.title), ['Part 2', 'Part 3']);
+        // Last episode of the series → random from the genre.
+        const after = await podcastService.getUpNext(String(e3._id), { exclude: `${e1._id},${e2._id}` });
+        assert.equal(after.mode, 'random');
+        assert.deepEqual(after.result.map((r: any) => r.title), ['Unrelated']);
+    });
+});
+
 describe('getAllPodcasts', () => {
     it('keeps the response shape the apps rely on', async () => {
         await makePodcast({ creator: creatorId, station: null });

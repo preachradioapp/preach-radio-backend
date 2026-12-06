@@ -411,8 +411,20 @@ const getAllPodcasts = async (
     // A creator's / the station's profile page.
     if (isId(query.creator)) match.creator = new mongoose.Types.ObjectId(query.creator);
     if (isId(query.station)) match.station = new mongoose.Types.ObjectId(query.station);
-    if (isId(query.exclude)) {
-        match._id = { $ne: new mongoose.Types.ObjectId(query.exclude) };
+    // `?exclude=a,b,c` (up to 200 ids) and `?ids=a,b` (a fixed set, e.g. the next episodes of a series).
+    const idList = (v: unknown) =>
+        (typeof v === 'string' ? v.split(',') : [])
+            .map((x) => x.trim())
+            .filter(isId)
+            .slice(0, 200)
+            .map((x) => new mongoose.Types.ObjectId(x));
+    const excludeIds = idList(query.exclude);
+    const onlyIds = idList(query.ids);
+    if (excludeIds.length || onlyIds.length) {
+        match._id = {
+            ...(excludeIds.length ? { $nin: excludeIds } : {}),
+            ...(onlyIds.length ? { $in: onlyIds } : {}),
+        };
     }
     const typeFilter = typeFilterFromQuery(query);
     if (typeFilter) match.$and = [typeFilter];
@@ -439,11 +451,26 @@ const getAllPodcasts = async (
             ? { totalView: -1, createdAt: -1, _id: -1 }
             : { createdAt: -1, _id: -1 };
 
+    // `?sort=random`: a random pick. With `from=newest|popular&pool=N` it picks from the N newest /
+    // most viewed only (home rails stay "new" / "popular" but change on every load).
+    const random = query.sort === 'random';
+    const pool = Math.min(Math.max(Number(query.pool) || 0, 0), 200);
+    const poolSort: Record<string, 1 | -1> | null =
+        query.from === 'popular'
+            ? { totalView: -1, createdAt: -1, _id: -1 }
+            : query.from === 'newest'
+              ? { createdAt: -1, _id: -1 }
+              : null;
+    const selectStages: PipelineStage[] = random
+        ? [
+              ...(poolSort && pool ? [{ $sort: poolSort }, { $limit: pool }] : []),
+              { $sample: { size: limit } },
+          ]
+        : [{ $sort: sortStage }, { $skip: skip }, { $limit: limit }];
+
     const pagePipeline: PipelineStage[] = [
         { $match: match },
-        { $sort: sortStage },
-        { $skip: skip },
-        { $limit: limit },
+        ...selectStages,
         {
             $lookup: {
                 from: 'creators',
@@ -525,10 +552,65 @@ const getAllPodcasts = async (
     ]);
 
     return {
-        meta: { page, limit, total, totalPage: Math.ceil(total / limit) },
+        meta: random
+            ? { page: 1, limit, total, totalPage: 1 }
+            : { page, limit, total, totalPage: Math.ceil(total / limit) },
         result: await attachEngagementCounts(result),
     };
 };
+
+/**
+ * What plays after a podcast ("up next"):
+ *  - part of a series (album) → the next episodes of that series, in order;
+ *  - otherwise (or when the series is finished) → random episodes from the same category,
+ *    then from any category if that one has nothing left.
+ * `?exclude=a,b` (already played / queued) are never returned.
+ */
+const getUpNext = async (id: string, query: Record<string, any>) => {
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+        throw new AppError(httpStatus.NOT_FOUND, 'Podcast not found');
+    }
+    const podcast = await Podcast.findById(id).select('category').lean();
+    if (!podcast) throw new AppError(httpStatus.NOT_FOUND, 'Podcast not found');
+    const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 20);
+    const excluded = new Set(
+        [id, ...(typeof query.exclude === 'string' ? query.exclude.split(',') : [])]
+            .map((x) => x.trim())
+            .filter((x) => mongoose.Types.ObjectId.isValid(x))
+            .slice(0, 200)
+    );
+    const exclude = [...excluded].join(',');
+
+    const album = await Album.findOne({ podcasts: podcast._id })
+        .sort({ updatedAt: -1 })
+        .select('podcasts')
+        .lean();
+    if (album) {
+        const order = album.podcasts.map(String);
+        const nextIds = order
+            .slice(order.indexOf(String(podcast._id)) + 1)
+            .filter((x) => !excluded.has(x))
+            .slice(0, limit);
+        if (nextIds.length) {
+            const { result } = await getAllPodcasts({ ids: nextIds.join(','), limit: nextIds.length });
+            const byId = new Map(result.map((p: any) => [String(p._id), p]));
+            const ordered = nextIds.map((x) => byId.get(x)).filter(Boolean);
+            if (ordered.length) return { mode: 'series', result: ordered };
+        }
+    }
+
+    const sameGenre = await getAllPodcasts({
+        type: 'episode',
+        category: String(podcast.category),
+        sort: 'random',
+        exclude,
+        limit,
+    });
+    if (sameGenre.result.length) return { mode: 'random', result: sameGenre.result };
+    const anyGenre = await getAllPodcasts({ type: 'episode', sort: 'random', exclude, limit });
+    return { mode: 'random', result: anyGenre.result };
+};
+
 const getMyPodcasts = async (
     userData: JwtPayload,
     query: Record<string, unknown>
@@ -1632,6 +1714,7 @@ const podcastService = {
     createPodcastIntoDB,
     updatePodcastIntoDB,
     getAllPodcasts,
+    getUpNext,
     getSinglePodcast,
     deletePodcastFromDB,
     countPodcastView,

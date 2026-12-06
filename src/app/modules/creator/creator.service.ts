@@ -10,6 +10,8 @@ import podcastService from '../podcast/podcast.service';
 import playlistService from '../playlist/playlist.service';
 import { emitAppEvent } from '../../events/appEvents';
 import { pickProfileUpdate } from '../../helper/pickProfileUpdate';
+import { escapeRegex } from '../../helper/sanitizeQuery';
+import { publicStreamRoom } from '../../helper/publicStreamRoom';
 import { Types } from 'mongoose';
 import Podcast from '../podcast/podcast.model';
 import { USER_ROLE } from '../user/user.constant';
@@ -300,136 +302,142 @@ const getAllCreators = async (query: Record<string, unknown>) => {
 //     };
 // };
 
+/**
+ * Public creator directory ("Top Favorites", search): approved creators whose account is not blocked
+ * or deleted, live ones first, then the most viewed. `?searchTerm=` matches the name literally
+ * (case-insensitive). Only public fields are returned, and the stream room carries viewer codes only
+ * (never the host code).
+ */
 const getTopCreators = async (query: Record<string, unknown>) => {
-    const page = parseInt(query.page as string) || 1;
-    const limit = parseInt(query.limit as string) || 10;
+    const page = Math.max(parseInt(query.page as string) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(query.limit as string) || 10, 1), 50);
     const skip = (page - 1) * limit;
+    const rawTerm = Array.isArray(query.searchTerm) ? query.searchTerm[0] : query.searchTerm;
+    // Cut before escaping so a cut can never split an escape sequence.
+    const searchTerm = escapeRegex(String(rawTerm ?? '').trim().slice(0, 100));
 
-    const topCreators = await Creator.aggregate([
-        // Lookup active live session
+    const match: Record<string, unknown> = { isApproved: true };
+    if (searchTerm) match.name = { $regex: searchTerm, $options: 'i' };
+
+    const [data] = await Creator.aggregate([
+        { $match: match },
+        {
+            $lookup: {
+                from: 'users',
+                let: { userId: '$user' },
+                pipeline: [
+                    { $match: { $expr: { $eq: ['$_id', '$$userId'] } } },
+                    { $project: { isBlocked: 1, isDeleted: 1 } },
+                ],
+                as: 'account',
+            },
+        },
+        { $match: { 'account.isBlocked': { $ne: true }, 'account.isDeleted': { $ne: true } } },
         {
             $lookup: {
                 from: 'livesessions',
                 let: { creatorId: '$_id' },
                 pipeline: [
+                    { $match: { $expr: { $and: [{ $eq: ['$creator', '$$creatorId'] }, { $eq: ['$status', 'active'] }] } } },
+                    { $sort: { createdAt: -1 } },
+                    { $limit: 1 },
+                ],
+                as: 'liveSession',
+            },
+        },
+        {
+            $lookup: {
+                from: 'podcasts',
+                let: { creatorId: '$_id' },
+                pipeline: [
+                    { $match: { $expr: { $eq: ['$creator', '$$creatorId'] } } },
                     {
-                        $match: {
-                            $expr: {
-                                $and: [
-                                    { $eq: ['$creator', '$$creatorId'] },
-                                    { $eq: ['$status', 'active'] }, // ENUM_LIVE_SESSION.ACTIVE
-                                ],
-                            },
+                        $group: {
+                            _id: null,
+                            totalViews: { $sum: { $ifNull: ['$totalView', 0] } },
+                            total: { $sum: 1 },
                         },
                     },
                 ],
-                as: 'liveSession',
+                as: 'stats',
             },
         },
         {
             $addFields: {
                 isLive: { $gt: [{ $size: '$liveSession' }, 0] },
                 liveSession: { $arrayElemAt: ['$liveSession', 0] },
+                totalViews: { $ifNull: [{ $arrayElemAt: ['$stats.totalViews', 0] }, 0] },
+                totalPodcasts: { $ifNull: [{ $arrayElemAt: ['$stats.total', 0] }, 0] },
             },
         },
-
-        // Lookup stream room if live
-        {
-            $lookup: {
-                from: 'streamrooms',
-                localField: 'liveSession.streamRoom',
-                foreignField: '_id',
-                as: 'streamRoom',
-            },
-        },
-        { $unwind: { path: '$streamRoom', preserveNullAndEmptyArrays: true } },
-
-        // Lookup podcasts for total views--------
-        {
-            $lookup: {
-                from: 'podcasts',
-                localField: '_id',
-                foreignField: 'creator',
-                as: 'creatorPodcasts',
-            },
-        },
-        {
-            $addFields: {
-                totalViews: { $sum: '$creatorPodcasts.totalView' },
-                latestPodcast: {
-                    $arrayElemAt: [
-                        {
-                            $sortArray: {
-                                input: '$creatorPodcasts',
-                                sortBy: { createdAt: -1 },
-                            },
-                        },
-                        0,
-                    ],
-                },
-            },
-        },
-
-        // Sort: live first, then by totalViews
-        {
-            $sort: { isLive: -1, totalViews: -1 },
-        },
-
-        // Select fields
-        {
-            $project: {
-                _id: 0,
-                creatorId: '$_id',
-                name: 1,
-                email: 1,
-                profile_image: 1,
-                profile_cover: 1,
-                phone: 1,
-                location: 1,
-                donationLink: 1,
-                isLive: 1,
-                totalViews: 1,
-                liveSession: {
-                    session_id: '$liveSession.session_id',
-                    name: '$liveSession.name',
-                    description: '$liveSession.description',
-                    coverImage: '$liveSession.coverImage',
-                    session_started_at: '$liveSession.session_started_at',
-                    duration: '$liveSession.duration',
-                },
-                streamRoom: 1,
-                latestPodcast: {
-                    _id: '$latestPodcast._id',
-                    title: '$latestPodcast.title',
-                    description: '$latestPodcast.description',
-                    podcast_url: '$latestPodcast.podcast_url',
-                    hlsUrl: '$latestPodcast.hlsUrl',
-                    coverImage: '$latestPodcast.coverImage',
-                },
-            },
-        },
-
-        // Pagination
+        // Live first, then most viewed; `_id` keeps pages stable when values tie.
+        { $sort: { isLive: -1, totalViews: -1, _id: 1 } },
         {
             $facet: {
-                result: [{ $skip: skip }, { $limit: limit }],
+                result: [
+                    { $skip: skip },
+                    { $limit: limit },
+                    {
+                        $lookup: {
+                            from: 'streamrooms',
+                            localField: 'liveSession.streamRoom',
+                            foreignField: '_id',
+                            as: 'streamRoom',
+                        },
+                    },
+                    { $unwind: { path: '$streamRoom', preserveNullAndEmptyArrays: true } },
+                    {
+                        $lookup: {
+                            from: 'podcasts',
+                            let: { creatorId: '$_id' },
+                            pipeline: [
+                                { $match: { $expr: { $eq: ['$creator', '$$creatorId'] } } },
+                                { $sort: { createdAt: -1 } },
+                                { $limit: 1 },
+                                { $project: { title: 1, description: 1, podcast_url: 1, hlsUrl: 1, coverImage: 1 } },
+                            ],
+                            as: 'latestPodcast',
+                        },
+                    },
+                    {
+                        $project: {
+                            _id: 0,
+                            creatorId: '$_id',
+                            name: 1,
+                            profile_image: 1,
+                            profile_cover: 1,
+                            address: 1,
+                            donationLink: 1,
+                            isLive: 1,
+                            totalViews: 1,
+                            totalPodcasts: 1,
+                            liveSession: {
+                                session_id: '$liveSession.session_id',
+                                name: '$liveSession.name',
+                                description: '$liveSession.description',
+                                coverImage: '$liveSession.coverImage',
+                                session_started_at: '$liveSession.session_started_at',
+                                duration: '$liveSession.duration',
+                            },
+                            streamRoom: 1,
+                            latestPodcast: { $arrayElemAt: ['$latestPodcast', 0] },
+                        },
+                    },
+                ],
                 totalCount: [{ $count: 'total' }],
             },
         },
     ]);
 
-    const result = topCreators[0]?.result || [];
-    const total = topCreators[0]?.totalCount[0]?.total || 0;
-    const totalPage = Math.ceil(total / limit);
+    const result = (data?.result ?? []).map((c: Record<string, any>) => ({
+        ...c,
+        liveSession: c.isLive ? c.liveSession : null,
+        streamRoom: publicStreamRoom(c.streamRoom),
+        latestPodcast: c.latestPodcast ?? null,
+    }));
+    const total = data?.totalCount?.[0]?.total ?? 0;
 
-    const meta = {
-        page,
-        limit,
-        total,
-        totalPage,
-    };
-
-    return { meta, result };
+    return { meta: { page, limit, total, totalPage: Math.ceil(total / limit) }, result };
 };
 const approveRejectCreator = async (
     id: string,

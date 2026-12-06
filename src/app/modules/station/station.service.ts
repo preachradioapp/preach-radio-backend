@@ -3,6 +3,7 @@ import AppError from '../../error/appError';
 import { deleteFileFromS3 } from '../../helper/deleteFromS3';
 import { IStation } from './station.interface';
 import { Station } from './station.model';
+import { publicStreamRoom } from '../../helper/publicStreamRoom';
 
 const updateStation = async (payload: Partial<IStation>) => {
     const station = await Station.findOne();
@@ -124,7 +125,8 @@ const getStation = async () => {
         ...station.toObject(),
         isLive: stationAgg.isLive || false,
         liveSession: stationAgg.liveSession || null,
-        streamRoom: stationAgg.streamRoom || null,
+        // Viewer codes only: the host code would let anyone broadcast as the station.
+        streamRoom: publicStreamRoom(stationAgg.streamRoom),
         totalViews: stationAgg.totalViews || 0,
         latestPodcastId: stationAgg.latestPodcastId || null,
     };

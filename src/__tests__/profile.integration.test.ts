@@ -85,3 +85,59 @@ describe('profile update', () => {
         assert.equal(admin.phone, '+1 555');
     });
 });
+
+describe('top creators (public directory)', () => {
+    it('lists approved, unblocked creators live-first then by views, with public fields and viewer codes only', async () => {
+        const db = mongoose.connection;
+        await Promise.all(['creators', 'users', 'podcasts', 'livesessions', 'streamrooms'].map((c) => db.collection(c).deleteMany({})));
+        const mk = async (name: string, extra: Record<string, unknown> = {}) => {
+            const user = new mongoose.Types.ObjectId();
+            await db.collection('users').insertOne({ _id: user, isBlocked: false, isDeleted: false, ...((extra.account as object) ?? {}) });
+            return Creator.create({ user, name, email: `${name}@x.com`, phone: '+1', location: { type: 'Point', coordinates: [1, 2] }, isApproved: extra.isApproved ?? true });
+        };
+        const popular = await mk('Popular Pastor');
+        const live = await mk('Live Preacher');
+        await mk('Pending', { isApproved: false });
+        await mk('Blocked', { account: { isBlocked: true } });
+        await db.collection('podcasts').insertMany([
+            { creator: popular._id, totalView: 90, createdAt: new Date() },
+            { creator: popular._id, totalView: 10, createdAt: new Date() },
+            { creator: live._id, totalView: 5, createdAt: new Date() },
+        ]);
+        const room = new mongoose.Types.ObjectId();
+        await db.collection('streamrooms').insertOne({
+            _id: room,
+            room_id: 'r1',
+            name: 'Room',
+            roomCodes: [
+                { role: 'host', code: 'HOST-SECRET', enabled: true },
+                { role: 'participants', code: 'VIEW-1', enabled: true },
+            ],
+        });
+        await db.collection('livesessions').insertOne({ creator: live._id, status: 'active', streamRoom: room, name: 'Sunday', createdAt: new Date() });
+
+        const { meta, result } = await creatorService.getTopCreators({});
+        assert.equal(meta.total, 2);
+        assert.deepEqual(result.map((c: any) => c.name), ['Live Preacher', 'Popular Pastor']);
+        const [first, second] = result;
+        assert.equal(first.isLive, true);
+        assert.deepEqual(first.streamRoom.roomCodes, [{ role: 'participants', code: 'VIEW-1', enabled: true }]);
+        assert.ok(!JSON.stringify(result).includes('HOST-SECRET'));
+        assert.equal(second.totalViews, 100);
+        assert.equal(second.totalPodcasts, 2);
+        assert.equal(second.streamRoom, null);
+        for (const c of result) {
+            assert.equal(c.email, undefined);
+            assert.equal(c.phone, undefined);
+            assert.equal(c.location, undefined);
+        }
+
+        const search = await creatorService.getTopCreators({ searchTerm: 'pop' });
+        assert.deepEqual(search.result.map((c: any) => c.name), ['Popular Pastor']);
+        // Regex characters are matched literally (no injection / invalid pattern).
+        const odd = await creatorService.getTopCreators({ searchTerm: '(.*' });
+        assert.equal(odd.meta.total, 0);
+        const capped = await creatorService.getTopCreators({ limit: '1000' });
+        assert.equal(capped.meta.limit, 50);
+    });
+});

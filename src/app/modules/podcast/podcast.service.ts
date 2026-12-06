@@ -24,6 +24,7 @@ import playlistService from '../playlist/playlist.service';
 import { deleteKeys, userCacheKeys } from '../../utilities/cache';
 import { Station } from '../station/station.model';
 import { escapeRegex } from '../../helper/sanitizeQuery';
+import { publicStreamRoom } from '../../helper/publicStreamRoom';
 import { clipFilter, typeFilterFromQuery } from './podcast.constant';
 import { typeRuleViolations } from './podcast.validation';
 import mediaService, { s3KeyFromUrl } from '../media/media.service';
@@ -1242,25 +1243,26 @@ const getHomeData = async () => {
             },
         ]),
     ]);
+    // Viewer codes only: the host code would let anyone broadcast as the creator.
+    const publicCreators = topCreators.map((c: Record<string, any>) => ({
+        ...c,
+        email: undefined,
+        phone: undefined,
+        location: undefined,
+        streamRoom: publicStreamRoom(c.streamRoom),
+    }));
     const response = {
         categories,
         newestPodcasts,
         popularPodcasts,
         reels,
         albums,
-        topCreators,
+        topCreators: publicCreators,
     };
 
     await redis.set(cacheKey, JSON.stringify(response), 'EX', 60 * 60);
 
-    return {
-        categories,
-        newestPodcasts,
-        popularPodcasts,
-        reels,
-        albums,
-        topCreators,
-    };
+    return response;
 };
 
 const getPodcastForSubcategories = async (categoryId: string) => {

@@ -71,6 +71,18 @@ router.delete(
     auth(USER_ROLE.creator, USER_ROLE.superAdmin),
     podcastController.deletePodcast
 );
+// Praise Clips: unseen clips first (`?exclude=` = ids the app already has).
+router.get(
+    '/clip-feed',
+    auth(USER_ROLE.user, USER_ROLE.creator),
+    podcastController.getClipFeed
+);
+// A clip was actually watched (≥ half or 10 s): the clip feed leaves it out for 90 days.
+router.post(
+    '/seen/:id',
+    auth(USER_ROLE.user, USER_ROLE.creator),
+    podcastController.markSeen
+);
 router.post(
     '/view/:id',
     auth(USER_ROLE.user, USER_ROLE.creator),

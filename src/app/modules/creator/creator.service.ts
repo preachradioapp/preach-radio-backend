@@ -429,7 +429,8 @@ const getTopCreators = async (query: Record<string, unknown>) => {
         },
     ]);
 
-    const result = (data?.result ?? []).map((c: Record<string, any>) => ({
+    type Row = { isLive?: boolean; liveSession?: unknown; streamRoom?: Parameters<typeof publicStreamRoom>[0]; latestPodcast?: unknown };
+    const result = (data?.result ?? []).map((c: Row) => ({
         ...c,
         liveSession: c.isLive ? c.liveSession : null,
         streamRoom: publicStreamRoom(c.streamRoom),

@@ -144,6 +144,24 @@ const viewPodcast = catchAsync(async (req, res) => {
         data: result,
     });
 });
+const markSeen = catchAsync(async (req, res) => {
+    const result = await podcastService.markPodcastSeen(req.user.profileId, req.params.id);
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: 'Podcast marked as seen',
+        data: result,
+    });
+});
+const getClipFeed = catchAsync(async (req, res) => {
+    const result = await podcastService.getClipFeed(req.user.profileId, req.query);
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: 'Clip feed retrieved successfully',
+        data: result,
+    });
+});
 const getHomeData = catchAsync(async (req, res) => {
     const result = await podcastService.getHomeData();
     sendResponse(res, {
@@ -222,6 +240,8 @@ const podcastController = {
     updatePodcast,
     getAllPodcasts,
     getUpNext,
+    markSeen,
+    getClipFeed,
     getSinglePodcast,
     deletePodcast,
     getHomeData,

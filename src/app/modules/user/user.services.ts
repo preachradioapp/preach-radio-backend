@@ -201,6 +201,7 @@ const deleteUserAccount = async (user: JwtPayload, password: string) => {
     await playlistService.deletePlaylistsOfUser(String(user.profileId));
     await deviceService.deleteDevicesOfUser(String(user.profileId));
     await notificationService.deleteNotificationsOfUser(String(user.profileId));
+    await podcastService.deleteSeenOfUser(String(user.profileId));
     if (userData.role === USER_ROLE.creator) {
         // Previously this always deleted from NormalUser, so a creator's profile
         // (and all their podcasts) were left behind.
@@ -353,6 +354,7 @@ const deleteUserByAdmin = async (userId: string, actorId?: string) => {
         await playlistService.deletePlaylistsOfUser(String(user.profileId));
         await deviceService.deleteDevicesOfUser(String(user.profileId));
         await notificationService.deleteNotificationsOfUser(String(user.profileId));
+        await podcastService.deleteSeenOfUser(String(user.profileId));
     }
     if (user.role == USER_ROLE.user) {
         const result = await NormalUser.findByIdAndDelete(user.profileId);

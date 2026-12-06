@@ -26,6 +26,7 @@ import { Station } from '../station/station.model';
 import { escapeRegex } from '../../helper/sanitizeQuery';
 import { publicStreamRoom } from '../../helper/publicStreamRoom';
 import { clipFilter, typeFilterFromQuery } from './podcast.constant';
+import SeenPodcast from './seenPodcast.model';
 import { typeRuleViolations } from './podcast.validation';
 import mediaService, { s3KeyFromUrl } from '../media/media.service';
 import { probeVideoDimensions } from '../media/media.probe';
@@ -373,7 +374,11 @@ const attachEngagementCounts = async <T extends { _id: any }>(docs: T[]) => {
 
 const getAllPodcasts = async (
     query: Record<string, any>,
-    options: { includeHidden?: boolean } = {}
+    options: {
+        includeHidden?: boolean;
+        /** Server-side exclusions with no size cap (e.g. the user's seen clips). */
+        excludeIds?: mongoose.Types.ObjectId[];
+    } = {}
 ): Promise<{ meta: any; result: any[] }> => {
     const page = Math.max(Number(query.page) || 1, 1);
     const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 100);
@@ -419,7 +424,7 @@ const getAllPodcasts = async (
             .filter(isId)
             .slice(0, 200)
             .map((x) => new mongoose.Types.ObjectId(x));
-    const excludeIds = idList(query.exclude);
+    const excludeIds = [...idList(query.exclude), ...(options.excludeIds ?? [])];
     const onlyIds = idList(query.ids);
     if (excludeIds.length || onlyIds.length) {
         match._id = {
@@ -1712,7 +1717,111 @@ const getDefaultFeed = async ({
         data: paginated,
     };
 };
+/**
+ * Marks a podcast as seen by this user (the clip feed then leaves it out for `SEEN_TTL_DAYS`).
+ * Seeing it again restarts the period. Idempotent.
+ */
+const markPodcastSeen = async (profileId: string, podcastId: string) => {
+    if (!mongoose.Types.ObjectId.isValid(podcastId) || !(await Podcast.exists({ _id: podcastId }))) {
+        throw new AppError(httpStatus.NOT_FOUND, 'Podcast not found');
+    }
+    try {
+        await SeenPodcast.updateOne(
+            { user: profileId, podcast: podcastId },
+            { $set: { seenAt: new Date() } },
+            { upsert: true }
+        );
+    } catch (err: any) {
+        // Two requests for the same clip at once: the other one already saved it.
+        if (err?.code !== 11000) throw err;
+    }
+    return null;
+};
+
+/** Up to this many of the user's seen rows are left out of the fresh part of the feed. */
+const SEEN_SCAN_LIMIT = 5000;
+/** A saved (bookmarked) clip the user has already seen may come back, at most this many per page. */
+const FAVORITE_REPEATS_PER_PAGE = 1;
+
+/**
+ * Praise Clips / reels feed for one user — clips they have not seen yet come first:
+ *  1. unseen clips, newest first;
+ *  2. up to `FAVORITE_REPEATS_PER_PAGE` saved clip they have already seen, at a random spot;
+ *  3. when unseen ones run out: seen clips again, the longest ago first (the feed never runs dry).
+ * Paging is by `?exclude=a,b,…` (ids the app already has, ≤ 200), not by page number: clips become
+ * "seen" while the user scrolls, so page offsets would skip clips.
+ */
+const getClipFeed = async (profileId: string, query: Record<string, any>) => {
+    const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 20);
+    const user = new mongoose.Types.ObjectId(profileId);
+    const exclude = (typeof query.exclude === 'string' ? query.exclude.split(',') : [])
+        .map((x: string) => x.trim())
+        .filter((x: string) => mongoose.Types.ObjectId.isValid(x))
+        .slice(0, 200)
+        .map((x: string) => new mongoose.Types.ObjectId(x));
+
+    const seenRows = await SeenPodcast.find({ user })
+        .sort({ seenAt: -1 })
+        .limit(SEEN_SCAN_LIMIT)
+        .select('podcast')
+        .lean();
+    const seenIds = seenRows.map((r) => r.podcast);
+
+    // A saved clip seen before, not already in the app's list.
+    let favorite: any = null;
+    if (FAVORITE_REPEATS_PER_PAGE && seenIds.length) {
+        const picks = await Bookmark.aggregate([
+            { $match: { user, podcast: { $in: seenIds, $nin: exclude } } },
+            { $sample: { size: FAVORITE_REPEATS_PER_PAGE } },
+        ]);
+        if (picks.length) {
+            const { result } = await getAllPodcasts({ type: 'clip', ids: picks.map((p) => String(p.podcast)).join(','), limit: picks.length });
+            favorite = result[0] ?? null;
+        }
+    }
+
+    const fresh = (
+        await getAllPodcasts(
+            { type: 'clip', limit: limit - (favorite ? 1 : 0) },
+            { excludeIds: [...exclude, ...seenIds] }
+        )
+    ).result;
+
+    // Out of unseen clips: seen ones again, the longest ago first.
+    let recycled: any[] = [];
+    const need = limit - fresh.length - (favorite ? 1 : 0);
+    if (need > 0 && seenIds.length) {
+        const taken = [...exclude, ...fresh.map((p: any) => p._id), ...(favorite ? [favorite._id] : [])];
+        const oldest = await SeenPodcast.find({ user, podcast: { $nin: taken } })
+            .sort({ seenAt: 1 })
+            .limit(need)
+            .select('podcast')
+            .lean();
+        if (oldest.length) {
+            const ids = oldest.map((r) => String(r.podcast));
+            const { result } = await getAllPodcasts({ type: 'clip', ids: ids.join(','), limit: ids.length });
+            const byId = new Map(result.map((p: any) => [String(p._id), p]));
+            recycled = ids.map((id) => byId.get(id)).filter(Boolean);
+        }
+    }
+
+    const page = [...fresh];
+    if (favorite) page.splice(Math.floor(Math.random() * (page.length + 1)), 0, favorite);
+    const result = [...page, ...recycled];
+    return {
+        // Empty = every clip is already in the app's list.
+        meta: { limit, fresh: fresh.length, hasMore: result.length > 0 },
+        result,
+    };
+};
+
+/** Account deletion. */
+const deleteSeenOfUser = (profileId: string) => SeenPodcast.deleteMany({ user: profileId });
+
 const podcastService = {
+    markPodcastSeen,
+    getClipFeed,
+    deleteSeenOfUser,
     createPodcastIntoDB,
     updatePodcastIntoDB,
     getAllPodcasts,

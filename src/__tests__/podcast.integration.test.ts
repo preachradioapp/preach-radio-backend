@@ -102,6 +102,7 @@ beforeEach(async () => {
             'stations',
             'bookmarks',
             'albums',
+            'seenpodcasts',
         ].map((c) => raw(c).deleteMany({}))
     );
     store.clear();
@@ -1153,5 +1154,68 @@ describe('query sanitising', () => {
             }),
             { isApproved: 'true', category: 'id1' }
         );
+    });
+});
+
+describe('clip feed: unseen first', () => {
+    const clip = (title: string, day: number) =>
+        makePodcast({ title, type: 'clip', duration: 0.3, durationSeconds: 30, createdAt: new Date(2026, 0, day) });
+    const titles = (r: any) => r.result.map((p: any) => p.title);
+
+    it('leaves out seen clips, pages by exclude, then recycles the longest-ago seen', async () => {
+        const user = String(oid());
+        const a = await clip('A', 1);
+        const b = await clip('B', 2);
+        const c = await clip('C', 3);
+        await clip('D', 4);
+
+        await podcastService.markPodcastSeen(user, String(c._id));
+        await podcastService.markPodcastSeen(user, String(c._id)); // idempotent
+        assert.equal(await raw('seenpodcasts').countDocuments({}), 1);
+
+        const first = await podcastService.getClipFeed(user, { limit: 2 });
+        assert.deepEqual(titles(first), ['D', 'B']); // newest unseen, C skipped
+
+        // Clips seen while scrolling don't shift the next page (paging is by exclude).
+        await podcastService.markPodcastSeen(user, String(b._id));
+        const second = await podcastService.getClipFeed(user, { limit: 2, exclude: first.result.map((p: any) => String(p._id)).join(',') });
+        assert.equal(titles(second)[0], 'A');
+        assert.equal(second.meta.fresh, 1);
+        // Out of unseen: the seen ones come back, the longest ago first (C before B).
+        assert.equal(titles(second)[1], 'C');
+
+        // Another user is not affected.
+        const other = await podcastService.getClipFeed(String(oid()), { limit: 10 });
+        assert.deepEqual(titles(other), ['D', 'C', 'B', 'A']);
+
+        // Everything already in the app's list: empty, no more.
+        const all = [a, b, c].map((p) => String(p._id)).concat(first.result.map((p: any) => String(p._id)));
+        const done = await podcastService.getClipFeed(user, { limit: 5, exclude: all.join(',') });
+        assert.equal(done.result.length, 0);
+        assert.equal(done.meta.hasMore, false);
+    });
+
+    it('a saved clip that was seen may come back (one per page)', async () => {
+        const user = String(oid());
+        const saved = await clip('Saved', 1);
+        await clip('New 1', 2);
+        await clip('New 2', 3);
+        await clip('New 3', 4);
+        await podcastService.markPodcastSeen(user, String(saved._id));
+        await raw('bookmarks').insertOne({ user: new mongoose.Types.ObjectId(user), podcast: saved._id });
+
+        const page = await podcastService.getClipFeed(user, { limit: 3 });
+        assert.equal(page.result.length, 3);
+        assert.ok(titles(page).includes('Saved'));
+        assert.equal(page.meta.fresh, 2);
+    });
+
+    it('rejects unknown podcasts and the seen row expires (TTL index)', async () => {
+        await assert.rejects(podcastService.markPodcastSeen(String(oid()), String(oid())), /not found/i);
+        await assert.rejects(podcastService.markPodcastSeen(String(oid()), 'bad-id'), /not found/i);
+        const SeenPodcast = require('../app/modules/podcast/seenPodcast.model').default;
+        await SeenPodcast.init();
+        const ttl = (await raw('seenpodcasts').indexes()).find((i: any) => i.expireAfterSeconds);
+        assert.equal(ttl?.expireAfterSeconds, 90 * 24 * 60 * 60);
     });
 });

@@ -35,3 +35,15 @@ export const typeFilterFromQuery = (
     if (query.type === 'episode') return episodeFilter(legacyMaxDuration);
     return null;
 };
+
+/**
+ * Play counting (`totalView`). A play counts only after the listener has heard at least
+ * this share of the media (client rule: half). Media with no known length needs
+ * `PLAY_MIN_SECONDS_UNKNOWN_LENGTH` seconds instead.
+ */
+export const PLAY_COUNT_RATIO = 0.5;
+export const PLAY_MIN_SECONDS_UNKNOWN_LENGTH = 30;
+/** Clients report whole seconds; this much rounding slack is allowed. */
+export const PLAY_SECONDS_TOLERANCE = 1;
+/** Upper bound for a reported listen (24 h); anything above is rejected by validation. */
+export const PLAY_MAX_REPORTED_SECONDS = 24 * 60 * 60;

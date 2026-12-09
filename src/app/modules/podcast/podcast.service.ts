@@ -25,7 +25,7 @@ import { deleteKeys, userCacheKeys } from '../../utilities/cache';
 import { Station } from '../station/station.model';
 import { escapeRegex } from '../../helper/sanitizeQuery';
 import { publicStreamRoom } from '../../helper/publicStreamRoom';
-import { clipFilter, typeFilterFromQuery } from './podcast.constant';
+import { clipFilter, PLAY_COUNT_RATIO, PLAY_MIN_SECONDS_UNKNOWN_LENGTH, PLAY_SECONDS_TOLERANCE, typeFilterFromQuery } from './podcast.constant';
 import SeenPodcast from './seenPodcast.model';
 import { typeRuleViolations } from './podcast.validation';
 import mediaService, { s3KeyFromUrl } from '../media/media.service';
@@ -1077,16 +1077,64 @@ const deletePodcastFromDB = async (userData: JwtPayload, id: string) => {
     }
 };
 
-const countPodcastView = async (profileId: string, podcastId: string) => {
-    await Podcast.findByIdAndUpdate(podcastId, { $inc: { totalView: 1 } });
-
-    await WatchHistory.findOneAndUpdate(
+/**
+ * "Recently played": called when playback starts. It only moves the podcast to the top of the
+ * user's watch history; it no longer counts a play (see `countPodcastPlay`).
+ */
+const recordWatchHistory = async (profileId: string, podcastId: string) => {
+    if (!mongoose.Types.ObjectId.isValid(podcastId)) {
+        throw new AppError(httpStatus.NOT_FOUND, 'Podcast not found');
+    }
+    await WatchHistory.updateOne(
         { user: profileId, podcast: podcastId },
         { $set: { updatedAt: new Date() } },
-        { upsert: true, new: true }
+        { upsert: true }
     );
-
     return null;
+};
+
+/** Length in seconds: `durationSeconds`, else the legacy "minutes.seconds" `duration` (4m07s = 4.07). */
+export const podcastLengthSeconds = (p: { durationSeconds?: number | null; duration?: number | null }) => {
+    if (typeof p.durationSeconds === 'number' && p.durationSeconds > 0) return p.durationSeconds;
+    const d = Number(p.duration) || 0;
+    if (d <= 0) return 0;
+    const minutes = Math.floor(d);
+    return minutes * 60 + Math.round((d - minutes) * 100);
+};
+
+/** Seconds a listener must have heard before a play counts. */
+export const secondsNeededForPlay = (lengthSeconds: number) =>
+    lengthSeconds > 0
+        ? Math.max(1, lengthSeconds * PLAY_COUNT_RATIO - PLAY_SECONDS_TOLERANCE)
+        : PLAY_MIN_SECONDS_UNKNOWN_LENGTH;
+
+/**
+ * Counts one play (`totalView`) once the app reports that the listener has heard at least half
+ * of the media (client rule). The server checks the reported seconds against the podcast's own
+ * length, and a Redis lock stops the same user counting the same podcast again sooner than half
+ * of it could really be heard again (even at 2x speed), so retries and replayed requests don't
+ * inflate the number. If Redis is down the play is still counted (fail open, logged).
+ */
+const countPodcastPlay = async (profileId: string, podcastId: string, listenedSeconds: number) => {
+    if (!mongoose.Types.ObjectId.isValid(podcastId)) {
+        throw new AppError(httpStatus.NOT_FOUND, 'Podcast not found');
+    }
+    const podcast = await Podcast.findById(podcastId).select('duration durationSeconds').lean<{ duration?: number; durationSeconds?: number }>();
+    if (!podcast) throw new AppError(httpStatus.NOT_FOUND, 'Podcast not found');
+
+    const needed = secondsNeededForPlay(podcastLengthSeconds(podcast));
+    if (listenedSeconds < needed) return { counted: false, reason: 'not_enough_listened' as const, needed: Math.ceil(needed) };
+
+    const lockSeconds = Math.max(60, Math.ceil(needed / 2));
+    try {
+        const acquired = await redis.set(`play:${profileId}:${podcastId}`, '1', 'EX', lockSeconds, 'NX');
+        if (acquired !== 'OK') return { counted: false, reason: 'already_counted' as const, needed: Math.ceil(needed) };
+    } catch (err) {
+        errorLogger.error('Play lock unavailable, counting without it:', err);
+    }
+
+    const updated = await Podcast.findByIdAndUpdate(podcastId, { $inc: { totalView: 1 } }, { new: true, projection: { totalView: 1 } }).lean<{ totalView: number }>();
+    return { counted: true, totalView: updated?.totalView ?? 0 };
 };
 
 const getHomeData = async () => {
@@ -1828,7 +1876,8 @@ const podcastService = {
     getUpNext,
     getSinglePodcast,
     deletePodcastFromDB,
-    countPodcastView,
+    recordWatchHistory,
+    countPodcastPlay,
     getHomeData,
     getPodcastFeedForUser,
     getPodcastForSubcategories,

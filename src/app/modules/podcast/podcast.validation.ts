@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CLIP_MAX_SECONDS } from './podcast.constant';
+import { CLIP_MAX_SECONDS, PLAY_MAX_REPORTED_SECONDS } from './podcast.constant';
 import {
     PODCAST_MEDIA_TYPES,
     PODCAST_STATUS,
@@ -106,10 +106,18 @@ const updatePodcastStatusValidationSchema = z.object({
     body: z.object({ status: z.enum(PODCAST_STATUS) }),
 });
 
+// Seconds of the media the listener actually heard (seeking past parts does not add to it).
+const countPlayValidationSchema = z.object({
+    body: z.object({
+        listenedSeconds: z.number().finite().min(0).max(PLAY_MAX_REPORTED_SECONDS),
+    }),
+});
+
 const podcastValidation = {
     createPodcastValidationSchema,
     updatePodcastValidationSchema,
     updatePodcastStatusValidationSchema,
+    countPlayValidationSchema,
 };
 
 export default podcastValidation;

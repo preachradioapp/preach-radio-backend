@@ -23,7 +23,11 @@ const globToRegex = (glob: string) =>
 const fakeRedis = {
     on: () => fakeRedis,
     get: async (k: string) => store.get(k) ?? null,
-    set: async (k: string, v: string) => (store.set(k, v), 'OK'),
+    set: async (k: string, v: string, ...args: unknown[]) => {
+        if (args.includes('NX') && store.has(k)) return null;
+        store.set(k, v);
+        return 'OK';
+    },
     del: async (...keys: string[]) =>
         keys.filter((k) => store.delete(k)).length,
     unlink: async (...keys: string[]) => {
@@ -103,6 +107,7 @@ beforeEach(async () => {
             'bookmarks',
             'albums',
             'seenpodcasts',
+            'watchhistories',
         ].map((c) => raw(c).deleteMany({}))
     );
     store.clear();
@@ -1217,5 +1222,59 @@ describe('clip feed: unseen first', () => {
         await SeenPodcast.init();
         const ttl = (await raw('seenpodcasts').indexes()).find((i: any) => i.expireAfterSeconds);
         assert.equal(ttl?.expireAfterSeconds, 90 * 24 * 60 * 60);
+    });
+});
+
+// ---------------------------------------------------------------------------
+describe('play counting (half of the media)', () => {
+    const totalView = async (id: unknown) => (await raw('podcasts').findOne({ _id: id }))!.totalView;
+
+    it('counts only after half was heard, once per lock window', async () => {
+        const user = String(oid());
+        const p = await makePodcast({ duration: 10, durationSeconds: 600 }); // 10 min
+        const id = String(p._id);
+
+        const early = await podcastService.countPodcastPlay(user, id, 120);
+        assert.equal(early.counted, false);
+        assert.equal(early.reason, 'not_enough_listened');
+        assert.equal(await totalView(p._id), 0);
+
+        const half = await podcastService.countPodcastPlay(user, id, 299.5); // 1 s rounding slack
+        assert.equal(half.counted, true);
+        assert.equal(half.totalView, 1);
+
+        // A retry / replayed request right after does not count again.
+        const again = await podcastService.countPodcastPlay(user, id, 600);
+        assert.equal(again.counted, false);
+        assert.equal(again.reason, 'already_counted');
+        assert.equal(await totalView(p._id), 1);
+
+        // Another listener counts separately.
+        assert.equal((await podcastService.countPodcastPlay(String(oid()), id, 300)).counted, true);
+        assert.equal(await totalView(p._id), 2);
+    });
+
+    it('uses the legacy minutes.seconds length and a minimum for unknown lengths', async () => {
+        const legacy = await makePodcast({ duration: 4.07 }); // 4m07s = 247 s, half = 123.5
+        assert.equal((await podcastService.countPodcastPlay(String(oid()), String(legacy._id), 100)).counted, false);
+        assert.equal((await podcastService.countPodcastPlay(String(oid()), String(legacy._id), 123)).counted, true);
+
+        const unknown = await makePodcast({ duration: 0 });
+        assert.equal((await podcastService.countPodcastPlay(String(oid()), String(unknown._id), 10)).counted, false);
+        assert.equal((await podcastService.countPodcastPlay(String(oid()), String(unknown._id), 30)).counted, true);
+    });
+
+    it('starting playback only records history, not a play', async () => {
+        const user = String(oid());
+        const p = await makePodcast();
+        await podcastService.recordWatchHistory(user, String(p._id));
+        await podcastService.recordWatchHistory(user, String(p._id));
+        assert.equal(await totalView(p._id), 0);
+        assert.equal(await raw('watchhistories').countDocuments({ user, podcast: p._id }), 1);
+    });
+
+    it('rejects unknown podcasts', async () => {
+        await assert.rejects(podcastService.countPodcastPlay(String(oid()), 'nope', 999), /not found/i);
+        await assert.rejects(podcastService.countPodcastPlay(String(oid()), String(oid()), 999), /not found/i);
     });
 });

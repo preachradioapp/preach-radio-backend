@@ -83,10 +83,18 @@ router.post(
     auth(USER_ROLE.user, USER_ROLE.creator),
     podcastController.markSeen
 );
+// Playback started: "recently played" only (no longer counts a play).
 router.post(
     '/view/:id',
     auth(USER_ROLE.user, USER_ROLE.creator),
     podcastController.viewPodcast
+);
+// The listener has heard at least half of it: counts one play (`totalView`).
+router.post(
+    '/play/:id',
+    auth(USER_ROLE.user, USER_ROLE.creator),
+    validateRequest(podcastValidation.countPlayValidationSchema),
+    podcastController.countPlay
 );
 router.get(
     '/subcategory-with-podcasts/:id',

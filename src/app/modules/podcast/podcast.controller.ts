@@ -132,15 +132,29 @@ const deletePodcast = catchAsync(async (req, res) => {
         data: result,
     });
 });
+// Playback started: adds it to "recently played". Plays are counted by `countPlay`.
 const viewPodcast = catchAsync(async (req, res) => {
-    const result = await podcastService.countPodcastView(
+    const result = await podcastService.recordWatchHistory(
         req.user.profileId,
         req.params.id
     );
     sendResponse(res, {
         statusCode: httpStatus.OK,
         success: true,
-        message: 'Podcast viewed successfully',
+        message: 'Added to watch history',
+        data: result,
+    });
+});
+const countPlay = catchAsync(async (req, res) => {
+    const result = await podcastService.countPodcastPlay(
+        req.user.profileId,
+        req.params.id,
+        req.body.listenedSeconds
+    );
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: result.counted ? 'Play counted' : 'Play not counted',
         data: result,
     });
 });
@@ -246,6 +260,7 @@ const podcastController = {
     deletePodcast,
     getHomeData,
     viewPodcast,
+    countPlay,
     getPodcastFeedForUser,
     getPodcastForSubcategories,
     getMyPodcasts,

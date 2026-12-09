@@ -5,7 +5,7 @@ const getWatchedHistory = async (
     profileId: string,
     query: Record<string, unknown>
 ) => {
-    // A replay bumps `updatedAt` (see countPodcastView), so "last played" is
+    // A replay bumps `updatedAt` (see recordWatchHistory), so "last played" is
     // `updatedAt`. Older apps that send no sort keep the previous order.
     const resultQuery = new QueryBuilder(
         WatchHistory.find({ user: profileId })
